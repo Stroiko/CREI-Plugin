@@ -107,6 +107,14 @@ def _equity(sig, cfg):
 
     equity = _clamp(base + prior, 0, cfg.get("cap", 100))
 
+    # Worth less than the owner paid: the clamp above turns the loss into a
+    # zero appreciation score, which costs nothing, so the assessed gap alone
+    # could carry the lead to high equity. Cap it instead.
+    below_cap = cfg.get("belowPurchaseCap")
+    if below_cap is not None and appr is not None and appr < 0 and equity > below_cap:
+        contrib["below_purchase_cap"] = round(below_cap - equity, 1)
+        equity = below_cap
+
     has_gap, has_appr = "cap_gap" in contrib, "appreciation" in contrib
     conf = "HIGH" if (has_gap and has_appr) else "MED" if (has_gap or has_appr) else "LOW"
     return equity, conf, contrib

@@ -40,10 +40,13 @@ _ASSOCIATION = re.compile(
     r"|PROPERTY OWNERS|COMMUNITY ASSOCIATION|MASTER ASSOCIATION|TOWNHOMES"
     r"|TOWNHOUSE ASSOCIATION|VILLAS)\b")
 
+# ANNUITY / LIFE INSURANCE: life insurers hold mortgages and foreclose on them.
+# Plain INSURANCE stays out - a title insurer's lis pendens is a title dispute.
 _LENDER = re.compile(
     r"\b(BANK|MORTGAGE|LOAN|LOANS|LENDING|CREDIT UNION|FINANCIAL|FUNDING"
     r"|SERVICING|SAVINGS|FSB|BANCORP|CAPITAL ONE|WELLS FARGO|BANCORP"
-    r"|NATIONAL ASSOCIATION|NATIONAL ASSN|N\.A\.|FEDERAL SAVINGS|HOME LOANS)\b")
+    r"|NATIONAL ASSOCIATION|NATIONAL ASSN|N\.A\.|FEDERAL SAVINGS|HOME LOANS"
+    r"|ANNUITY|LIFE INSURANCE)\b")
 
 # Foreclosure-plaintiff brand names that carry no generic lender keyword. These
 # dominate the plaintiff column; without them they fall through to UNKNOWN.
@@ -88,12 +91,17 @@ def surname(name):
 def classify_owner_profile(owner, use_desc=None, market_value=None) -> str:
     """INDIVIDUAL (natural person), SMALL_INVESTOR (single LLC/trust on an
     ordinary residential parcel - the tired-landlord path), or INSTITUTIONAL
-    (fund/REIT/bank/builder, or any commercial/industrial or high-value parcel).
+    (fund/REIT/bank/builder, or an entity on a commercial/industrial or
+    high-value parcel).
+
+    The owner's name is checked before the property use: a named person is
+    INDIVIDUAL whatever they own, including a commercially zoned vacant lot.
     """
-    use = _norm(use_desc)
-    if _COMMERCIAL_USE.search(use):
+    if _norm(owner) and not is_entity(owner):
+        return "INDIVIDUAL"
+    if _COMMERCIAL_USE.search(_norm(use_desc)):
         return "INSTITUTIONAL"
-    if not is_entity(owner):
+    if not is_entity(owner):             # no owner name on record
         return "INDIVIDUAL"
     # Owner is an entity. Decide small vs institutional.
     if _INSTITUTIONAL.search(_norm(owner)):

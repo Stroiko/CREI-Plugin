@@ -2,10 +2,10 @@
 
 The account dict mirrors the county appraiser JSON (Brevard/BCPAO shape:
 siteAddress, mailingAddress{addr1,city,state,isForeign}, saleInfo, salesHistory,
-exemptions, valueSummary, propertyUse). Other vendors save a looser shape, so
-every field is read defensively - a missing field lowers equity confidence,
-never crashes. A None account means enrichment was unavailable; signals stay
-conservative (False/None), never guessed.
+exemptions, valueSummary, propertyUse, totalBaseArea). Other vendors save a
+looser shape, so every field is read defensively - a missing field lowers
+equity confidence, never crashes. A None account means enrichment was
+unavailable; signals stay conservative (False/None), never guessed.
 """
 import re
 from datetime import date
@@ -54,21 +54,27 @@ def _is_homestead(account) -> bool:
     return bool(vs and (vs[0] or {}).get("homesteadEx"))
 
 
-def _equity_evidence(account) -> dict:
+def _last_sale_price(account, min_sale_price):
+    """Price of the most recent sale of at least `min_sale_price`.
+
+    Quit-claims and transfers into an LLC are recorded at a token price ($100
+    is typical) and often land right after the real sale. Taking one as the
+    purchase price makes the whole market value look like appreciation.
+    `salesHistory` is newest first; `saleInfo` is the fallback."""
+    prices = [sale.get("salePrice") for sale in account.get("salesHistory") or []]
+    m = _SALE_PRICE.search(account.get("saleInfo") or "")
+    if m:
+        prices.append(int(m.group(1).replace(",", "")))
+    return next((p for p in prices if p is not None and p >= min_sale_price), None)
+
+
+def _equity_evidence(account, min_sale_price=0) -> dict:
     """Market value, last sale price, assessed value and the two derived gaps.
     Any missing input yields None for the dependent field (honest, not zero)."""
     vs0 = (account.get("valueSummary") or [{}])[0] or {}
     market = parse_money(account.get("marketValue")) or vs0.get("marketVal")
     assessed = vs0.get("assessedVal")
-
-    last_sale = None
-    sales = account.get("salesHistory") or []
-    if sales:
-        last_sale = sales[0].get("salePrice")
-    if last_sale is None:
-        m = _SALE_PRICE.search(account.get("saleInfo") or "")
-        if m:
-            last_sale = int(m.group(1).replace(",", ""))
+    last_sale = _last_sale_price(account, min_sale_price)
 
     gap = (market - assessed) if (market and assessed is not None) else None
     appreciation = (market - last_sale) if (market and last_sale is not None) else None
@@ -81,7 +87,8 @@ def _equity_evidence(account) -> dict:
     }
 
 
-def derive_signals(defendant_name, account, property_state, as_of: str) -> dict:
+def derive_signals(defendant_name, account, property_state, as_of: str,
+                   min_sale_price=0) -> dict:
     signals = {
         "enriched": account is not None,
         "owner_profile": "INDIVIDUAL" if not is_entity(defendant_name) else "SMALL_INVESTOR",
@@ -91,6 +98,7 @@ def derive_signals(defendant_name, account, property_state, as_of: str) -> dict:
         "homestead": False,
         "tenure_years": None,
         "vacant_land_flag": False,
+        "possible_no_structure": False,
         "market_value_num": None,
         "assessed_value": None,
         "last_sale_price": None,
@@ -102,7 +110,7 @@ def derive_signals(defendant_name, account, property_state, as_of: str) -> dict:
 
     owner = account.get("owner")
     use_desc = (account.get("propertyUse") or {}).get("description")
-    equity = _equity_evidence(account)
+    equity = _equity_evidence(account, min_sale_price)
     signals.update(equity)
     signals["owner_profile"] = classify_owner_profile(
         owner or defendant_name, use_desc, equity["market_value_num"])
@@ -138,4 +146,10 @@ def derive_signals(defendant_name, account, property_state, as_of: str) -> dict:
             pass
 
     signals["vacant_land_flag"] = "VACANT" in (use_desc or "").upper()
+    # The appraiser reports a building area of zero on a parcel that isn't
+    # classed as vacant land: the house may be gone. A missing field is
+    # unknown, not zero, so it never flags.
+    signals["possible_no_structure"] = (
+        not signals["vacant_land_flag"]
+        and parse_money(account.get("totalBaseArea")) == 0)
     return signals
