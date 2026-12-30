@@ -27,7 +27,8 @@ _INSTITUTIONAL = re.compile(
     r"|ACQUISITIONS|VENTURES|MANAGEMENT|NATIONAL ASSOCIATION|N\.A\.|FSB"
     r"|INDUSTRIAL|LOGISTICS|MULTIFAMILY|APARTMENTS|COMMERCIAL)\b")
 
-# High-value threshold above which even a plain LLC reads as institutional.
+# High-value threshold at or above which even a plain LLC reads as
+# institutional, and so does a person's commercial parcel.
 _INSTITUTIONAL_VALUE = 1_500_000
 
 _ASSOCIATION = re.compile(
@@ -90,18 +91,20 @@ def classify_owner_profile(owner, use_desc=None, market_value=None) -> str:
     high-value parcel).
 
     The owner's name is checked before the property use: a named person is
-    INDIVIDUAL whatever they own, including a commercially zoned vacant lot.
+    INDIVIDUAL even on a commercial parcel, such as a commercially zoned
+    vacant lot. The one exception is a commercial parcel at or above the
+    high-value threshold, which is an operation rather than a household asset.
     """
+    commercial = bool(_COMMERCIAL_USE.search(_norm(use_desc)))
+    high_value = market_value is not None and market_value >= _INSTITUTIONAL_VALUE
     if _norm(owner) and not is_entity(owner):
-        return "INDIVIDUAL"
-    if _COMMERCIAL_USE.search(_norm(use_desc)):
+        return "INSTITUTIONAL" if commercial and high_value else "INDIVIDUAL"
+    if commercial:
         return "INSTITUTIONAL"
     if not is_entity(owner):             # no owner name on record
         return "INDIVIDUAL"
     # Owner is an entity. Decide small vs institutional.
-    if _INSTITUTIONAL.search(_norm(owner)):
-        return "INSTITUTIONAL"
-    if market_value is not None and market_value >= _INSTITUTIONAL_VALUE:
+    if _INSTITUTIONAL.search(_norm(owner)) or high_value:
         return "INSTITUTIONAL"
     return "SMALL_INVESTOR"
 

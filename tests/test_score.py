@@ -91,8 +91,9 @@ def test_reit_is_institutional():
 
 
 def test_commercial_use_forces_institutional():
-    # Entities only. A person on a commercial parcel is INDIVIDUAL - see
-    # test_classify_copies.py, which runs those cases against both copies.
+    # Entities only. A person on a commercial parcel is INDIVIDUAL below the
+    # $1.5M ceiling - see test_classify_copies.py, which runs those cases
+    # against both copies.
     assert classify_owner_profile("SMITH HOLDINGS CO", "COMMERCIAL OFFICE",
                                   400000) == "INSTITUTIONAL"
 

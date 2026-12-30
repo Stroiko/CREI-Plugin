@@ -286,8 +286,8 @@ tier:
   `cc_case` signal. A confidence-graded **family/divorce** detector, owner
   **occupancy** (homestead), recency, and tenure modulate it. **Institutional**
   owners (REITs/funds, or any entity on a commercial-use parcel) are floored
-  to ~0 and flagged. A named person is always `INDIVIDUAL`, whatever the
-  property use.
+  to ~0 and flagged. A named person is `INDIVIDUAL` even on a commercial
+  parcel, unless that parcel is valued at $1.5M or more.
 - **Equity (0-100 + confidence)** — a deal-margin *proxy* from CAD evidence
   (Save-Our-Homes cap-gap, appreciation vs last sale, tenure); **no lien
   balance exists in the data, so no dollar-equity figure is invented.** Blank

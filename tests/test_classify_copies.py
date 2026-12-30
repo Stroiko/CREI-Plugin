@@ -35,9 +35,35 @@ def test_person_owning_vacant_commercial_land_is_individual(classify):
         "DOE, JOHN", "VACANT COMMERCIAL LAND", 12000) == "INDIVIDUAL"
 
 
-def test_person_owning_a_commercial_building_is_individual(classify):
+def test_person_owning_a_small_commercial_building_is_individual(classify):
     assert classify.classify_owner_profile(
         "DOE, JOHN", "COMMERCIAL OFFICE", 400000) == "INDIVIDUAL"
+
+
+# The value ceiling: a commercial parcel worth $1.5M or more is an operation,
+# not a household asset, whoever's name is on it.
+
+def test_person_owning_a_large_commercial_building_is_institutional(classify):
+    assert classify.classify_owner_profile(
+        "DOE, JOHN", "COMMERCIAL OFFICE", 2_000_000) == "INSTITUTIONAL"
+
+
+def test_commercial_value_ceiling_starts_at_1_5_million(classify):
+    assert classify.classify_owner_profile(
+        "DOE, JOHN", "COMMERCIAL OFFICE", 1_500_000) == "INSTITUTIONAL"
+    assert classify.classify_owner_profile(
+        "DOE, JOHN", "COMMERCIAL OFFICE", 1_499_999) == "INDIVIDUAL"
+
+
+def test_value_ceiling_applies_to_commercial_use_only(classify):
+    # An expensive house is still a person's house.
+    assert classify.classify_owner_profile(
+        "DOE, JOHN", "SINGLE FAMILY RESIDENCE", 2_000_000) == "INDIVIDUAL"
+
+
+def test_person_on_commercial_parcel_of_unknown_value_is_individual(classify):
+    assert classify.classify_owner_profile(
+        "DOE, JOHN", "COMMERCIAL OFFICE", None) == "INDIVIDUAL"
 
 
 def test_entity_on_commercial_use_is_still_institutional(classify):
