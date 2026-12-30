@@ -74,6 +74,14 @@ def landmark_fields(row):
 CONFIG_DIR = Path(__file__).resolve().parent.parent / "config"
 
 
+def lender_is_defendant(plaintiff, lead) -> bool:
+    """True when an individual is suing a lender (quiet title, a disputed
+    foreclosure). The defendant is then the creditor, not a distressed owner,
+    so there is no seller on that side of the filing."""
+    return (classify_plaintiff(plaintiff) == "INDIVIDUAL"
+            and classify_plaintiff(lead) == "LENDER")
+
+
 def load_json(path):
     with open(path, encoding="utf-8-sig") as f:
         return json.load(f)
@@ -114,7 +122,23 @@ def cmd_parse(args):
                 return cls
         return "other"
 
+    party_roles = cfg.get("partyRoles")
+    # Collin lists every party under both roles, so who sued whom is unknown.
+    roles_known = (party_roles or {}).get("lead") != "undifferentiated"
+
     seen, records, review = set(), [], []
+
+    def keep(base, row):
+        """Last gate before a parsed record joins the lead list. Every branch
+        below ends here, after it has set the record's final party names
+        (Landmark takes the defendant from its own column)."""
+        plaintiff, lead = resolve_parties(
+            base["direct_name"], base["indirect_name"], party_roles)
+        if roles_known and lender_is_defendant(plaintiff, lead):
+            review.append({**row, "review_reason": "lender_is_defendant"})
+        else:
+            records.append(base)
+
     for row in rows:
         instrument = (row.get(cols["instrument"]) or "").strip()
         if instrument and instrument in seen:
@@ -152,7 +176,7 @@ def cmd_parse(args):
                 all_defendants=fields["all_defendants"],
             )
             base["case_class"] = classify(fields["case_number"])
-            records.append(base)
+            keep(base, row)
             continue
         # Some counties put the PARCEL ID itself in the legal field - a free,
         # exact join. Config declares the county's ID shape via `directPattern`.
@@ -170,7 +194,7 @@ def cmd_parse(args):
                     parcel_id=(direct_format.format(*dm.groups()) if direct_format
                                else legal_for_direct),
                     subdivision=None)
-                records.append(base)
+                keep(base, row)
                 continue
 
         # Some counties EMBED a parcel ID inside a longer legal string (GA
@@ -182,7 +206,7 @@ def cmd_parse(args):
             pm = re.search(parcel_extract, base["legal"])
             if pm:
                 base.update(parcel_id=pm.group(1).strip(), subdivision=None)
-                records.append(base)
+                keep(base, row)
                 continue
 
         if legal_style in ("name-based", "name-based-subfirst", "labeled-tokens",
@@ -203,7 +227,7 @@ def cmd_parse(args):
                                 subdivision=None)
                     if col_addr and col_addr.upper() != "N/A":
                         base["property_address"] = col_addr
-                    records.append(base)
+                    keep(base, row)
                     continue
             parser = {"name-based-subfirst": parse_legal_subfirst,
                       "labeled-tokens": parse_legal_labeled,
@@ -219,7 +243,7 @@ def cmd_parse(args):
                             subdivision=parsed.subdivision)
                 if parsed.city:
                     base["city"] = parsed.city
-                records.append(base)
+                keep(base, row)
                 continue
         elif legal_style == "case-comments":
             parsed = parse_legal_case_comments(base["legal"])
@@ -228,7 +252,7 @@ def cmd_parse(args):
                 base["case_class"] = classify(parsed.case_number)
                 base.update(parcel_id=None, lot=parsed.lot, block=parsed.block,
                             subdivision=parsed.subdivision)
-                records.append(base)
+                keep(base, row)
                 continue
         else:
             parsed = parse_legal(base["legal"])
@@ -236,7 +260,7 @@ def cmd_parse(args):
                 try:
                     base["parcel_id"] = build_parcel_id(parsed, cfg.get("parcelId") or {})
                     base["subdivision"] = parsed.subdivision
-                    records.append(base)
+                    keep(base, row)
                     continue
                 except ValueError as e:
                     review.append({**row, "review_reason": str(e)})
@@ -270,10 +294,12 @@ def cmd_parse(args):
     total = len(records) + len(review)
     print(f"parsed {len(records)}/{total} records -> {out / 'parsed.json'}")
     print(f"review {len(review)}/{total} records -> {out / 'review.csv' if review else '(none)'}")
-    # Condo units and metes-and-bounds are known-unjoinable categories, not
-    # parser failures - only unexpected reasons indicate a format mismatch.
+    # Condo units and metes-and-bounds are known-unjoinable categories, and a
+    # lender defendant parsed fine - none of them are parser failures. Only
+    # unexpected reasons indicate a format mismatch.
     unexpected = [r for r in review
-                  if not r["review_reason"].startswith(("condo_unit", "metes_and_bounds"))]
+                  if not r["review_reason"].startswith(
+                      ("condo_unit", "metes_and_bounds", "lender_is_defendant"))]
     if total and len(unexpected) / total > 0.30:
         print("WARNING: >30% of records failed parsing for unexpected reasons - "
               "county format may differ; investigate before shipping leads",
@@ -326,6 +352,11 @@ def _why(contrib):
                      sorted(contrib.items(), key=lambda kv: -kv[1]))
 
 
+def _flags(sig):
+    """Cautions that move no score but should be read before calling."""
+    return [name for name in ("possible_no_structure",) if sig.get(name)]
+
+
 def cmd_score(args):
     cfg = county_cfg(args.county)
     scoring = load_json(args.scoring or CONFIG_DIR / "scoring.json")
@@ -335,6 +366,7 @@ def cmd_score(args):
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     party_roles = cfg.get("partyRoles")
+    min_sale_price = scoring["equity"].get("minSalePrice", 0)
 
     leads = []
     for rec in parsed["records"]:
@@ -352,7 +384,8 @@ def cmd_score(args):
         plaintiff_name, lead_name = resolve_parties(
             rec.get("direct_name"), rec.get("indirect_name"), party_roles)
 
-        signals = derive_signals(lead_name, account, cfg.get("state", ""), as_of)
+        signals = derive_signals(lead_name, account, cfg.get("state", ""), as_of,
+                                 min_sale_price=min_sale_price)
         signals["plaintiff_type"] = classify_plaintiff(plaintiff_name)
         signals["family_matter"] = detect_family_matter(
             plaintiff_name, lead_name, rec.get("doc_type"),
@@ -385,7 +418,7 @@ def cmd_score(args):
               "owner_profile", "plaintiff_type", "family_matter", "parcel_id",
               "site_address", "record_date", "doc_type", "case_number",
               "market_value", "last_sale_price", "assessed_gap", "tenure_years",
-              "homestead", "absentee", "out_of_state", "enriched", "why"]
+              "homestead", "absentee", "out_of_state", "enriched", "why", "flags"]
     with open(out / "leads.csv", "w", encoding="utf-8", newline="") as f:
         writer = csv.writer(f)
         writer.writerow(header)
@@ -402,6 +435,7 @@ def cmd_score(args):
                 s.get("tenure_years"), s.get("homestead"),
                 s.get("absentee_owner"), s.get("out_of_state_owner"),
                 s.get("enriched"), _why(l["motivation_contrib"]),
+                ";".join(_flags(s)),
             ])
 
     (out / "leads.json").write_text(json.dumps(leads, indent=2), encoding="utf-8")
@@ -423,13 +457,14 @@ def cmd_score(args):
         "",
         "## Top leads",
         "",
-        "| # | Tier | Motiv | Equity | Lead | Why |",
-        "|---|---|---|---|---|---|",
+        "| # | Tier | Motiv | Equity | Lead | Why | Flags |",
+        "|---|---|---|---|---|---|---|",
     ]
     for i, l in enumerate(leads[:15], 1):
         eq = "—" if l["equity"] is None else f"{l['equity']:g}"
+        flags = ", ".join(f.replace("_", " ") for f in _flags(l["signals"]))
         lines.append(f"| {i} | {l['tier']} | {l['motivation']:g} | {eq} | "
-                     f"{l['lead_name']} | {_why(l['motivation_contrib'])} |")
+                     f"{l['lead_name']} | {_why(l['motivation_contrib'])} | {flags} |")
     (out / "summary.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     print(f"scored {len(leads)} leads -> {out / 'leads.csv'}, {out / 'summary.md'}")

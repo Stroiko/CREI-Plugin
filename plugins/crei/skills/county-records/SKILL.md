@@ -178,12 +178,19 @@ python ${CLAUDE_SKILL_DIR}/scripts/run_pipeline.py parse \
 ```
 
 Writes `work/parsed.json`, `work/review.csv` (records that could not be
-parsed — condo/timeshare units, metes-and-bounds, unexpected tokens), and the
+parsed — condo/timeshare units, metes-and-bounds, unexpected tokens — and
+records whose defendant is a lender, see below), and the
 Stage-3 worklist: `parcel_ids.txt` for construct counties, `lookups.txt`
 (subdivision names) for lookup counties. **Review rows are never dropped**;
 mention their count and reasons to the user. Condo-heavy counties legitimately
 send many rows to review; the script only warns when >30% fail for
 *unexpected* reasons — if it warns, stop and investigate.
+
+**`lender_is_defendant`**: an individual is suing a lender (quiet title, a
+disputed foreclosure), so the defendant is the creditor and not a distressed
+owner. The row parsed fine; it goes to review because the defendant is not a
+lead. The check honors the county's `partyRoles` and is skipped where parties
+are undifferentiated.
 
 ### Stage 2b — subdivision lookup (lookup counties only)
 
@@ -228,13 +235,19 @@ county:
 {"siteAddress": "…", "owner": "…",
  "mailingAddress": {"addr1": "…", "city": "…", "state": "…", "isForeign": false},
  "saleInfo": "MM/DD/YYYY …", "propertyUse": {"description": "…"},
- "marketValue": "…"}
+ "marketValue": "…", "totalBaseArea": 1455}
 ```
 
+`totalBaseArea` is the building area in square feet. Include it whenever the
+appraiser shows one, and record `0` when the appraiser shows zero. Leave the
+key out when the appraiser shows no building area at all: missing means
+unknown, and only a reported zero raises the `possible_no_structure` flag.
+
 - **Brevard (JSON API):** navigate to
-  `https://www.bcpao.us/api/v1/search?parcel=<id>` (read the account number),
-  then `https://www.bcpao.us/api/v1/account/<account>` — the response already
-  IS the contract shape (a superset).
+  `https://www.bcpao.us/api/v1/search?parcel=<id>` (read the account number
+  and `totalBaseArea`), then `https://www.bcpao.us/api/v1/account/<account>` —
+  the response already IS the contract shape (a superset). Add the search
+  row's `totalBaseArea` to the saved record.
 - **Pinellas (page-read):** open
   `https://www.pcpao.gov/property-details?s=<strap>` — the strap is the
   parcel ID with its first three segments REVERSED, then concatenated without
@@ -272,14 +285,24 @@ tier:
   including case-number-less GovOS — it replaces the old case-number-only
   `cc_case` signal. A confidence-graded **family/divorce** detector, owner
   **occupancy** (homestead), recency, and tenure modulate it. **Institutional**
-  owners (REITs/funds/commercial use) are floored to ~0 and flagged.
+  owners (REITs/funds, or any entity on a commercial-use parcel) are floored
+  to ~0 and flagged. A named person is `INDIVIDUAL` even on a commercial
+  parcel, unless that parcel is valued at $1.5M or more.
 - **Equity (0-100 + confidence)** — a deal-margin *proxy* from CAD evidence
   (Save-Our-Homes cap-gap, appreciation vs last sale, tenure); **no lien
   balance exists in the data, so no dollar-equity figure is invented.** Blank
-  with `equity_confidence = NONE` when the lead is unenriched.
+  with `equity_confidence = NONE` when the lead is unenriched. The last sale
+  is the most recent one of at least `minSalePrice` ($1,000), so a $100
+  quit-claim is not read as the purchase price. A property worth less than
+  that price is capped at `belowPurchaseCap` (40), below the high-equity line.
 - **Tier** — `A` (motivated + equity-confirmed), `A_UNVERIFIED` (motivated but
   unenriched — verify equity, don't bury), `B` (one axis strong), `C`
   (middling), `D` (weak / institutional).
+
+The `flags` column carries cautions that move no score. Today there is one:
+`possible_no_structure` — the appraiser reports a building area of zero on a
+parcel that is not classed as vacant land, so the house may be gone. Tell the
+user about every flagged lead you present.
 
 Weights, plaintiff priors, and tier thresholds all live in
 `config/scoring.json` — the user may edit them; never hardcode. Present the

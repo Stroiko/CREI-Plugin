@@ -91,7 +91,10 @@ def test_reit_is_institutional():
 
 
 def test_commercial_use_forces_institutional():
-    assert classify_owner_profile("SMITH, JOE", "COMMERCIAL OFFICE",
+    # Entities only. A person on a commercial parcel is INDIVIDUAL below the
+    # $1.5M ceiling - see test_classify_copies.py, which runs those cases
+    # against both copies.
+    assert classify_owner_profile("SMITH HOLDINGS CO", "COMMERCIAL OFFICE",
                                   400000) == "INSTITUTIONAL"
 
 
@@ -281,3 +284,82 @@ def test_weights_come_from_config_not_code():
         "plaintiff_type": "LENDER", "family_matter": {"value": False, "confidence": "NONE"}}},
         boosted)
     assert base["motivation_contrib"]["owner_occupant"] == 40
+
+
+# --- below-purchase equity cap ----------------------------------------------
+
+def underwater_signals(**over):
+    """Worth $40,000, bought for $72,000. The assessed value sits far below
+    market, which earns the full cap-gap weight, so the lead used to reach high
+    equity even though the owner is $32,000 under what they paid."""
+    sig = {"enriched": True, "owner_profile": "INDIVIDUAL", "owner_occupant": True,
+           "plaintiff_type": "ASSOCIATION",
+           "family_matter": {"value": False, "confidence": "NONE"},
+           "market_value_num": 40000, "assessed_gap": 20000,
+           "appreciation": -32000, "tenure_years": 12.5}
+    sig.update(over)
+    return sig
+
+
+def score_signals(sig, cfg=SCORING):
+    return score_lead({"record_age_days": 5, "signals": sig}, cfg)
+
+
+def test_property_worth_less_than_purchase_price_is_not_high_equity():
+    # Uncapped: (40 cap-gap + 0 appreciation + 10 tenure) / 90 = 55.6, +10 prior.
+    r = score_signals(underwater_signals())
+    assert r["equity"] == 40
+    assert r["tier"] == "B"            # motivation 64 is high; equity no longer is
+
+
+def test_below_purchase_cap_is_read_from_config():
+    cfg = json.loads(json.dumps(SCORING))
+    cfg["equity"]["belowPurchaseCap"] = 25
+    assert score_signals(underwater_signals(), cfg)["equity"] == 25
+
+
+def test_below_purchase_cap_is_explained():
+    r = score_signals(underwater_signals())
+    assert r["equity_contrib"]["below_purchase_cap"] == -25.6     # 65.6 -> 40
+
+
+def test_below_purchase_cap_never_raises_a_lower_equity():
+    # No assessed gap, short tenure: 2.2 from tenure + 10 association prior.
+    r = score_signals(underwater_signals(assessed_gap=0, tenure_years=2.5))
+    assert r["equity"] == 12.2
+    assert "below_purchase_cap" not in r["equity_contrib"]
+
+
+def test_property_worth_exactly_its_purchase_price_is_not_capped():
+    assert score_signals(underwater_signals(appreciation=0))["equity"] == 65.6
+
+
+def test_unknown_purchase_price_is_not_capped():
+    # No sale on record: (40 cap-gap + 10 tenure) / 60 = 83.3, +10 prior.
+    assert score_signals(underwater_signals(appreciation=None))["equity"] == 93.3
+
+
+# --- an individual is never scored as an institution ------------------------
+
+def test_person_with_vacant_commercial_lot_keeps_their_motivation():
+    acct = occupant_account(
+        owner="DOE, JOHN", siteAddress="0 EXAMPLE RD COCOA FL 32922",
+        mailingAddress={"addr1": "12 SAMPLE ST", "state": "FL", "isForeign": False},
+        propertyUse={"description": "VACANT COMMERCIAL LAND"},
+        marketValue="$16,000", saleInfo="05/10/2021 $20,000 Improved",
+        exemptions=[], valueSummary=[{"marketVal": 16000, "assessedVal": 16000}],
+        salesHistory=[{"salePrice": 20000}])
+    r = score("DOE, JOHN", acct, "ROE, ROBIN", state="FL")
+    assert r["motivation"] == 42       # 30 individual plaintiff + 12 family:MED
+    assert r["tier"] == "C"            # was D with motivation 0
+
+
+def test_insurer_foreclosure_scores_as_a_lender_foreclosure():
+    acct = occupant_account(
+        owner="EXAMPLE RENTALS LLC", siteAddress="12 EXAMPLE ST MELBOURNE FL 32940",
+        mailingAddress={"addr1": "34 SAMPLE AVE", "state": "FL", "isForeign": False},
+        marketValue="$180,000", saleInfo="06/10/2023 $175,000 Improved",
+        exemptions=[], valueSummary=[{"marketVal": 180000, "assessedVal": 178000}],
+        salesHistory=[{"salePrice": 175000}])
+    r = score("EXAMPLE RENTALS LLC", acct, "SUNNYSIDE ANNUITY & LIFE CO", state="FL")
+    assert r["motivation"] == 32       # 24 lender + 8 absentee small investor

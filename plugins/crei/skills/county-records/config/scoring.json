@@ -30,8 +30,10 @@
   },
 
   "equity": {
-    "_comment": "Weighted average of the scaled evidence that EXISTS (missing components are renormalized out, not scored as zero), then a plaintiff prior adjustment, clamped 0-100. Confidence: HIGH = cap-gap AND appreciation both computable; MED = one of them; LOW = tenure only; NONE = unenriched.",
+    "_comment": "Weighted average of the scaled evidence that EXISTS (missing components are renormalized out, not scored as zero), then a plaintiff prior adjustment, clamped 0-100. The last sale price is the most recent sale of at least minSalePrice; quit-claims and transfers into an LLC are recorded at a token price ($100 is typical) and are skipped. A property worth less than that price is then capped at belowPurchaseCap, so an assessed gap alone can't make it high equity. Confidence: HIGH = cap-gap AND appreciation both computable; MED = one of them; LOW = tenure only; NONE = unenriched.",
     "weights": { "capGap": 40, "appreciation": 30, "tenure": 20 },
+    "belowPurchaseCap": 40,
+    "minSalePrice": 1000,
     "capGapFullAtRatio": 0.35,
     "appreciationFullAtRatio": 0.50,
     "tenureFullAtYears": 25,
